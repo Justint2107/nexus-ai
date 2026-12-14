@@ -1,69 +1,211 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import { useState } from 'react';
+import { Check, Eye, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { AiCompanionPanel } from '@/components/AiCompanionPanel';
+import { CalendarPreview } from '@/components/CalendarPreview';
+import { NexusSidebar } from '@/components/NexusSidebar';
+import {
+  SideOverviewPanel,
+  WidgetConfig,
+  WidgetId,
+} from '@/components/SideOverviewPanel';
+import { INITIAL_MESSAGES, MOCK_EVENTS, MOCK_TASKS } from '@/data/mockNexusData';
+import { ActiveSection, ChatMessage, NexusTask } from '@/types/nexus';
+
+const SECTION_TITLES: Record<ActiveSection, string> = {
+  dashboard: 'Overview Dashboard',
+  calendar: 'Schedule & Calendar',
+  tasks: 'Tasks & Deadlines',
+  sources: 'Event Sources',
+};
+
+const DEFAULT_WIDGETS: WidgetConfig[] = [
+  { id: 'daily', label: 'Daily Overview', zone: 'sidebar', visible: true },
+  { id: 'shifts', label: 'Upcoming Shifts', zone: 'sidebar', visible: true },
+  { id: 'tasks', label: 'Tasks & Deadlines', zone: 'sidebar', visible: true },
+  { id: 'travel', label: 'Travel & Buffers', zone: 'bottom', visible: true },
+];
+
+export default function NexusHomePage() {
+  const [activeSection, setActiveSection] = useState<ActiveSection>('dashboard');
+  const [tasks, setTasks] = useState<NexusTask[]>(MOCK_TASKS);
+  const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [widgets, setWidgets] = useState<WidgetConfig[]>(DEFAULT_WIDGETS);
+
+  const initialDateISO = MOCK_EVENTS[0]?.dateISO ?? '2026-12-14';
+
+  function handleToggleTask(taskId: string) {
+    setTasks((prev) =>
+      prev.map((task) =>
+        task.id === taskId ? { ...task, completed: !task.completed } : task
+      )
+    );
+  }
+
+  function handleSendMessage(userText: string, reply: ChatMessage) {
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: userText,
+    };
+    setMessages((prev) => [...prev, userMsg, reply]);
+  }
+
+  function handleMoveWidget(id: WidgetId, direction: -1 | 1) {
+    setWidgets((prev) => {
+      const target = prev.find((w) => w.id === id);
+      if (!target) return prev;
+
+      const sameZone = prev.filter((w) => w.zone === target.zone && w.visible);
+      const posInZone = sameZone.findIndex((w) => w.id === id);
+      const swapTarget = sameZone[posInZone + direction];
+      if (!swapTarget) return prev;
+
+      const idxA = prev.findIndex((w) => w.id === id);
+      const idxB = prev.findIndex((w) => w.id === swapTarget.id);
+      const copy = [...prev];
+      [copy[idxA], copy[idxB]] = [copy[idxB], copy[idxA]];
+      return copy;
+    });
+  }
+
+  function handleToggleZone(id: WidgetId) {
+    setWidgets((prev) =>
+      prev.map((w) =>
+        w.id === id
+          ? { ...w, zone: w.zone === 'sidebar' ? 'bottom' : 'sidebar' }
+          : w
+      )
+    );
+  }
+
+  function handleToggleVisibility(id: WidgetId) {
+    setWidgets((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w))
+    );
+  }
+
+  const hiddenWidgets = widgets.filter((w) => !w.visible);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <div className="min-h-screen flex flex-col md:flex-row bg-slate-950 text-slate-100">
+      <NexusSidebar
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        aiOpen={aiOpen}
+        onToggleAi={() => setAiOpen((prev) => !prev)}
+      />
+
+      <main className="flex-1 p-4 sm:p-6 max-w-[1800px] w-full mx-auto pb-24">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-slate-400">
+            {editMode ? (
+              <span className="text-indigo-300 font-medium">
+                Edit Layout Mode — use arrows on any tile to reorder or move between sidebar and bottom row.
+              </span>
+            ) : (
+              <span>Welcome back to NEXUS</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {editMode && (
+              <button
+                type="button"
+                onClick={() => setWidgets(DEFAULT_WIDGETS)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditMode((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                editMode
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              {editMode ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  Done Editing
+                </>
+              ) : (
+                <>
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Edit Layout
+                </>
+              )}
+            </button>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+
+        {editMode && hiddenWidgets.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/50 p-3 text-xs">
+            <span className="text-slate-400">Hidden tiles:</span>
+            {hiddenWidgets.map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => handleToggleVisibility(w.id)}
+                className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-indigo-600 hover:text-white"
+              >
+                <Eye className="h-3 w-3" /> Show {w.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <div className="xl:col-span-9 space-y-5">
+            <CalendarPreview
+              events={MOCK_EVENTS}
+              activeSectionTitle={SECTION_TITLES[activeSection]}
+              initialDateISO={initialDateISO}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+            <SideOverviewPanel
+              widgets={widgets}
+              zone="bottom"
+              editMode={editMode}
+              events={MOCK_EVENTS}
+              tasks={tasks}
+              onToggleTask={handleToggleTask}
+              onMoveWidget={handleMoveWidget}
+              onToggleZone={handleToggleZone}
+              onToggleVisibility={handleToggleVisibility}
+            />
+          </div>
+
+          <div className="xl:col-span-3">
+            <SideOverviewPanel
+              widgets={widgets}
+              zone="sidebar"
+              editMode={editMode}
+              events={MOCK_EVENTS}
+              tasks={tasks}
+              onToggleTask={handleToggleTask}
+              onMoveWidget={handleMoveWidget}
+              onToggleZone={handleToggleZone}
+              onToggleVisibility={handleToggleVisibility}
+            />
+          </div>
         </div>
       </main>
+
+      <AiCompanionPanel
+        isOpen={aiOpen}
+        onToggleOpen={() => setAiOpen((prev) => !prev)}
+        messages={messages}
+        events={MOCK_EVENTS}
+        onSendMessage={handleSendMessage}
+      />
     </div>
   );
 }
