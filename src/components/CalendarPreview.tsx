@@ -9,11 +9,13 @@ import {
   MapPin,
   Plus,
   Repeat,
+  Sun,
 } from 'lucide-react';
-import { EventCategory, NexusEvent } from '@/types/nexus';
+import { AcademicPeriod, EventCategory, NexusEvent } from '@/types/nexus';
 
 interface CalendarPreviewProps {
   events: NexusEvent[];
+  periods?: AcademicPeriod[];
   activeSectionTitle: string;
   initialDateISO: string;
   onAddEventClick: (dateISO: string) => void;
@@ -96,6 +98,7 @@ function getMondayOfWeek(date: Date): Date {
 
 export function CalendarPreview({
   events,
+  periods = [],
   activeSectionTitle,
   initialDateISO,
   onAddEventClick,
@@ -125,6 +128,15 @@ export function CalendarPreview({
     }
     return map;
   }, [filteredEvents]);
+
+  function getPeriodForDate(iso: string): AcademicPeriod | undefined {
+    // Prefer holiday highlight over term if overlapping
+    return (
+      periods.find(
+        (p) => p.periodType === 'holiday' && iso >= p.startDate && iso <= p.endDate
+      ) ?? periods.find((p) => iso >= p.startDate && iso <= p.endDate)
+    );
+  }
 
   function handleNavigate(direction: -1 | 1) {
     if (viewMode === 'Day') {
@@ -188,6 +200,7 @@ export function CalendarPreview({
 
   const anchorISO = formatISO(anchorDate);
   const dayEvents = eventsByDate[anchorISO] ?? [];
+  const activeDayPeriod = getPeriodForDate(anchorISO);
 
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
@@ -288,6 +301,22 @@ export function CalendarPreview({
 
       {viewMode === 'Day' && (
         <div className="mt-4">
+          {activeDayPeriod && (
+            <div
+              className={`mb-3 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs ${
+                activeDayPeriod.periodType === 'holiday'
+                  ? 'border-amber-500/40 bg-amber-950/35 text-amber-200'
+                  : 'border-sky-500/40 bg-sky-950/35 text-sky-200'
+              }`}
+            >
+              <Sun className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>{activeDayPeriod.name}</strong> ({activeDayPeriod.startDate} →{' '}
+                {activeDayPeriod.endDate})
+              </span>
+            </div>
+          )}
+
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-200">
               {anchorDate.toLocaleDateString('en-GB', {
@@ -419,6 +448,8 @@ export function CalendarPreview({
                     const isCurrentMonth =
                       dateObj.getMonth() === anchorDate.getMonth();
                     const cellEvents = eventsByDate[iso] ?? [];
+                    const period = getPeriodForDate(iso);
+                    const isHoliday = period?.periodType === 'holiday';
 
                     const minHeightClass =
                       viewMode === '7-Day'
@@ -457,6 +488,8 @@ export function CalendarPreview({
                         className={`cursor-pointer flex flex-col items-stretch text-left rounded-lg border p-2 transition-colors ${minHeightClass} ${
                           isToday
                             ? 'border-sky-500/60 bg-slate-950/90'
+                            : isHoliday
+                            ? 'border-amber-500/35 bg-amber-950/20 hover:border-amber-400/60'
                             : 'border-slate-800/90 bg-slate-950/65 hover:border-slate-700'
                         } ${
                           viewMode === 'Month' && !isCurrentMonth
@@ -464,7 +497,7 @@ export function CalendarPreview({
                             : ''
                         }`}
                       >
-                        <div className="mb-1.5 flex items-center justify-between">
+                        <div className="mb-1.5 flex items-center justify-between gap-1">
                           <span
                             className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                               isToday
@@ -474,6 +507,18 @@ export function CalendarPreview({
                           >
                             {dateBadgeText}
                           </span>
+
+                          {period && (
+                            <span
+                              className={`truncate rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                isHoliday
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-sky-500/15 text-sky-300'
+                              }`}
+                            >
+                              {period.name}
+                            </span>
+                          )}
                         </div>
 
                         <div className="space-y-1 overflow-hidden">

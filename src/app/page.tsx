@@ -22,33 +22,48 @@ import {
 } from '@/components/SideOverviewPanel';
 import { TaskEditorModal } from '@/components/TaskEditorModal';
 import { TasksWorkspace } from '@/components/TasksWorkspace';
+import { TimetablesWorkspace } from '@/components/TimetablesWorkspace';
 import { INITIAL_MESSAGES } from '@/data/mockNexusData';
 import {
+  AcademicPeriodInput,
+  createAcademicPeriodInDb,
   createEventInDb,
   createQuickTaskInDb,
+  createRecurringRuleInDb,
   createTaskInDb,
+  deleteAcademicPeriodInDb,
   deleteEventInDb,
+  deleteRecurringExceptionInDb,
+  deleteRecurringRuleInDb,
   deleteTaskInDb,
   EventUpsertInput,
   fetchUserDashboardData,
+  materializeRecurringRulesForHorizon,
+  RecurringExceptionInput,
+  RecurringRuleInput,
   saveWidgetLayoutInDb,
   seedStarterDataForUser,
   TaskUpsertInput,
   toggleTaskCompletionInDb,
   updateEventInDb,
+  updateRecurringRuleInDb,
   updateTaskInDb,
+  upsertRecurringExceptionInDb,
 } from '@/lib/nexusDb';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
+  AcademicPeriod,
   ActiveSection,
   ChatMessage,
   NexusEvent,
   NexusTask,
+  RecurringException,
+  RecurringRule,
 } from '@/types/nexus';
 
 const SECTION_TITLES: Record<ActiveSection, string> = {
   dashboard: 'Overview Dashboard',
-  calendar: 'Schedule & Calendar',
+  calendar: 'Timetables & Recurring Rules',
   tasks: 'Tasks & Deadlines',
   sources: 'Event Sources',
 };
@@ -90,6 +105,11 @@ export default function NexusHomePage() {
   const [activeSection, setActiveSection] = useState<ActiveSection>('dashboard');
   const [events, setEvents] = useState<NexusEvent[]>([]);
   const [tasks, setTasks] = useState<NexusTask[]>([]);
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
+  const [academicPeriods, setAcademicPeriods] = useState<AcademicPeriod[]>([]);
+  const [recurringExceptions, setRecurringExceptions] = useState<
+    RecurringException[]
+  >([]);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [aiOpen, setAiOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
@@ -100,14 +120,14 @@ export default function NexusHomePage() {
   const [addingTask, setAddingTask] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  // Phase 4: Event modal state
+  // Event modal state
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<NexusEvent | null>(null);
   const [linkingTask, setLinkingTask] = useState<NexusTask | null>(null);
   const [modalDefaultDateISO, setModalDefaultDateISO] =
     useState<string>('2026-12-15');
 
-  // Phase 5: Task modal state
+  // Task modal state
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<NexusTask | null>(null);
 
@@ -121,16 +141,47 @@ export default function NexusHomePage() {
     setModalDefaultDateISO(formatted);
   }, []);
 
+  const syncRecurringOccurrences = useCallback(
+    async (
+      userId: string,
+      nextRules: RecurringRule[],
+      nextPeriods: AcademicPeriod[],
+      nextExceptions: RecurringException[],
+      currentEvents: NexusEvent[]
+    ) => {
+      const mergedEvents = await materializeRecurringRulesForHorizon(userId, {
+        rules: nextRules,
+        periods: nextPeriods,
+        exceptions: nextExceptions,
+        existingEvents: currentEvents,
+        horizonDays: 28,
+      });
+      setEvents(sortEventsByStart(mergedEvents));
+    },
+    []
+  );
+
   const loadDashboard = useCallback(async (userId: string) => {
     setDataLoading(true);
     setDbError(null);
     try {
       const result = await fetchUserDashboardData(userId);
-      setEvents(sortEventsByStart(result.events));
+      setRecurringRules(result.recurringRules);
+      setAcademicPeriods(result.academicPeriods);
+      setRecurringExceptions(result.recurringExceptions);
       setTasks(result.tasks);
       if (result.widgetLayout) {
         setWidgets(result.widgetLayout);
       }
+
+      const mergedEvents = await materializeRecurringRulesForHorizon(userId, {
+        rules: result.recurringRules,
+        periods: result.academicPeriods,
+        exceptions: result.recurringExceptions,
+        existingEvents: result.events,
+        horizonDays: 28,
+      });
+      setEvents(sortEventsByStart(mergedEvents));
     } catch (err) {
       setDbError(formatErrorMessage(err, 'Failed to load Supabase data.'));
     } finally {
@@ -160,6 +211,9 @@ export default function NexusHomePage() {
       } else {
         setEvents([]);
         setTasks([]);
+        setRecurringRules([]);
+        setAcademicPeriods([]);
+        setRecurringExceptions([]);
       }
     });
 
@@ -296,6 +350,144 @@ export default function NexusHomePage() {
     } finally {
       setAddingTask(false);
     }
+  }
+
+  // Phase 6: Recurring rule, period & exception handlers
+  async function handleCreateRule(input: RecurringRuleInput) {
+    if (!user) return;
+    const created = await createRecurringRuleInDb(user.id, input);
+    const nextRules = [...recurringRules, created];
+    setRecurringRules(nextRules);
+    await syncRecurringOccurrences(
+      user.id,
+      nextRules,
+      academicPeriods,
+      recurringExceptions,
+      events
+    );
+  }
+
+  async function handleUpdateRule(ruleId: string, input: RecurringRuleInput) {
+    if (!user) return;
+    const updated = await updateRecurringRuleInDb(ruleId, input);
+    const nextRules = recurringRules.map((r) => (r.id === ruleId ? updated : r));
+    setRecurringRules(nextRules);
+    await syncRecurringOccurrences(
+      user.id,
+      nextRules,
+      academicPeriods,
+      recurringExceptions,
+      events
+    );
+  }
+
+  async function handleDeleteRule(ruleId: string) {
+    if (!user) return;
+    await deleteRecurringRuleInDb(ruleId);
+    setRecurringRules((prev) => prev.filter((r) => r.id !== ruleId));
+  }
+
+  async function handleCreatePeriod(
+    input: AcademicPeriodInput
+  ): Promise<number> {
+    if (!user) return 0;
+    const created = await createAcademicPeriodInDb(user.id, input);
+    const nextPeriods = [...academicPeriods, created];
+    setAcademicPeriods(nextPeriods);
+
+    // If adding a holiday/break, remove already-generated recurring rule events inside those dates
+    if (created.periodType === 'holiday') {
+      const ruleEventsInHoliday = events.filter(
+        (evt) =>
+          Boolean(evt.recurringRuleId) &&
+          evt.dateISO >= created.startDate &&
+          evt.dateISO <= created.endDate
+      );
+
+      for (const evt of ruleEventsInHoliday) {
+        await deleteEventInDb(evt.id);
+      }
+
+      if (ruleEventsInHoliday.length > 0) {
+        const removedIds = new Set(ruleEventsInHoliday.map((e) => e.id));
+        setEvents((prev) => prev.filter((evt) => !removedIds.has(evt.id)));
+      }
+
+      return ruleEventsInHoliday.length;
+    }
+
+    return 0;
+  }
+
+  async function handleDeletePeriod(periodId: string) {
+    if (!user) return;
+    const removed = academicPeriods.find((p) => p.id === periodId);
+    await deleteAcademicPeriodInDb(periodId);
+    const nextPeriods = academicPeriods.filter((p) => p.id !== periodId);
+    setAcademicPeriods(nextPeriods);
+
+    // If a holiday was deleted, re-sync recurring rules so dates fill back in
+    if (removed?.periodType === 'holiday') {
+      await syncRecurringOccurrences(
+        user.id,
+        recurringRules,
+        nextPeriods,
+        recurringExceptions,
+        events
+      );
+    }
+  }
+
+  async function handleAddException(input: RecurringExceptionInput) {
+    if (!user) return;
+    const created = await upsertRecurringExceptionInDb(user.id, input);
+    const nextExceptions = [
+      ...recurringExceptions.filter(
+        (e) =>
+          !(
+            e.ruleId === created.ruleId &&
+            e.exceptionDate === created.exceptionDate
+          )
+      ),
+      created,
+    ];
+    setRecurringExceptions(nextExceptions);
+
+    if (created.action === 'skip') {
+      const matching = events.filter(
+        (evt) =>
+          evt.recurringRuleId === created.ruleId &&
+          evt.occurrenceDate === created.exceptionDate
+      );
+      for (const m of matching) {
+        await deleteEventInDb(m.id);
+      }
+      setEvents((prev) =>
+        prev.filter(
+          (evt) =>
+            !(
+              evt.recurringRuleId === created.ruleId &&
+              evt.occurrenceDate === created.exceptionDate
+            )
+        )
+      );
+    }
+  }
+
+  async function handleDeleteException(exceptionId: string) {
+    if (!user) return;
+    await deleteRecurringExceptionInDb(exceptionId);
+    const nextExceptions = recurringExceptions.filter(
+      (e) => e.id !== exceptionId
+    );
+    setRecurringExceptions(nextExceptions);
+    await syncRecurringOccurrences(
+      user.id,
+      recurringRules,
+      academicPeriods,
+      nextExceptions,
+      events
+    );
   }
 
   function persistLayout(nextWidgets: WidgetConfig[]) {
@@ -486,9 +678,24 @@ export default function NexusHomePage() {
                 onToggleTask={handleToggleTask}
                 onScheduleTaskSession={handleScheduleTaskSession}
               />
+            ) : activeSection === 'calendar' ? (
+              <TimetablesWorkspace
+                rules={recurringRules}
+                periods={academicPeriods}
+                exceptions={recurringExceptions}
+                defaultDateISO={todayISO}
+                onCreateRule={handleCreateRule}
+                onUpdateRule={handleUpdateRule}
+                onDeleteRule={handleDeleteRule}
+                onCreatePeriod={handleCreatePeriod}
+                onDeletePeriod={handleDeletePeriod}
+                onAddException={handleAddException}
+                onDeleteException={handleDeleteException}
+              />
             ) : (
               <CalendarPreview
                 events={events}
+                periods={academicPeriods}
                 activeSectionTitle={SECTION_TITLES[activeSection]}
                 initialDateISO={todayISO}
                 onAddEventClick={handleOpenNewEventModal}
