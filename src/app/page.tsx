@@ -1,8 +1,17 @@
 'use client';
 
-import { useState } from 'react';
-import { Check, Eye, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
+import {
+  Check,
+  Database,
+  Eye,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { AiCompanionPanel } from '@/components/AiCompanionPanel';
+import { AuthGate } from '@/components/AuthGate';
 import { CalendarPreview } from '@/components/CalendarPreview';
 import { NexusSidebar } from '@/components/NexusSidebar';
 import {
@@ -10,8 +19,21 @@ import {
   WidgetConfig,
   WidgetId,
 } from '@/components/SideOverviewPanel';
-import { INITIAL_MESSAGES, MOCK_EVENTS, MOCK_TASKS } from '@/data/mockNexusData';
-import { ActiveSection, ChatMessage, NexusTask } from '@/types/nexus';
+import { INITIAL_MESSAGES } from '@/data/mockNexusData';
+import {
+  createQuickTaskInDb,
+  fetchUserDashboardData,
+  saveWidgetLayoutInDb,
+  seedStarterDataForUser,
+  toggleTaskCompletionInDb,
+} from '@/lib/nexusDb';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import {
+  ActiveSection,
+  ChatMessage,
+  NexusEvent,
+  NexusTask,
+} from '@/types/nexus';
 
 const SECTION_TITLES: Record<ActiveSection, string> = {
   dashboard: 'Overview Dashboard',
@@ -27,22 +49,189 @@ const DEFAULT_WIDGETS: WidgetConfig[] = [
   { id: 'travel', label: 'Travel & Buffers', zone: 'bottom', visible: true },
 ];
 
+function formatErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null) {
+    const record = err as Record<string, unknown>;
+    const msg = typeof record.message === 'string' ? record.message : '';
+    const details = typeof record.details === 'string' ? record.details : '';
+    const code = typeof record.code === 'string' ? record.code : '';
+    const combined = [msg, details, code ? `(${code})` : '']
+      .filter(Boolean)
+      .join(' ');
+    if (combined) return combined;
+  }
+  return fallback;
+}
+
 export default function NexusHomePage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+
   const [activeSection, setActiveSection] = useState<ActiveSection>('dashboard');
-  const [tasks, setTasks] = useState<NexusTask[]>(MOCK_TASKS);
+  const [events, setEvents] = useState<NexusEvent[]>([]);
+  const [tasks, setTasks] = useState<NexusTask[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [aiOpen, setAiOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [widgets, setWidgets] = useState<WidgetConfig[]>(DEFAULT_WIDGETS);
+  const [todayISO, setTodayISO] = useState<string>('2026-12-15');
 
-  const initialDateISO = MOCK_EVENTS[0]?.dateISO ?? '2026-12-14';
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [addingTask, setAddingTask] = useState(false);
+  const [seeding, setSeeding] = useState(false);
 
-  function handleToggleTask(taskId: string) {
+  useEffect(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    setTodayISO(`${y}-${m}-${d}`);
+  }, []);
+
+  const loadDashboard = useCallback(async (userId: string) => {
+    setDataLoading(true);
+    setDbError(null);
+    try {
+      const result = await fetchUserDashboardData(userId);
+      setEvents(result.events);
+      setTasks(result.tasks);
+      if (result.widgetLayout) {
+        setWidgets(result.widgetLayout);
+      }
+    } catch (err) {
+      setDbError(formatErrorMessage(err, 'Failed to load Supabase data.'));
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const supabase = createSupabaseBrowserClient();
+
+    supabase.auth.getUser().then(({ data }) => {
+      setUser(data.user ?? null);
+      setAuthChecking(false);
+      if (data.user) {
+        loadDashboard(data.user.id);
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      setAuthChecking(false);
+      if (nextUser) {
+        loadDashboard(nextUser.id);
+      } else {
+        setEvents([]);
+        setTasks([]);
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, [loadDashboard]);
+
+  async function handleSignOut() {
+    const supabase = createSupabaseBrowserClient();
+    await supabase.auth.signOut();
+  }
+
+  async function handleSeedSampleData() {
+    if (!user) return;
+    setSeeding(true);
+    setDbError(null);
+    try {
+      await seedStarterDataForUser(user.id);
+      await loadDashboard(user.id);
+    } catch (err) {
+      setDbError(formatErrorMessage(err, 'Could not insert starter data.'));
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  async function handleToggleTask(taskId: string) {
+    const target = tasks.find((t) => t.id === taskId);
+    if (!target) return;
+    const nextCompleted = !target.completed;
+
     setTasks((prev) =>
       prev.map((task) =>
-        task.id === taskId ? { ...task, completed: !task.completed } : task
+        task.id === taskId ? { ...task, completed: nextCompleted } : task
       )
     );
+
+    try {
+      await toggleTaskCompletionInDb(taskId, nextCompleted);
+    } catch (err) {
+      setDbError(formatErrorMessage(err, 'Failed to update task.'));
+    }
+  }
+
+  async function handleAddQuickTask(e: FormEvent) {
+    e.preventDefault();
+    if (!user || !newTaskTitle.trim()) return;
+    setAddingTask(true);
+    try {
+      const created = await createQuickTaskInDb(
+        user.id,
+        newTaskTitle.trim(),
+        'Upcoming',
+        45
+      );
+      setTasks((prev) => [...prev, created]);
+      setNewTaskTitle('');
+    } catch (err) {
+      setDbError(formatErrorMessage(err, 'Failed to create task.'));
+    } finally {
+      setAddingTask(false);
+    }
+  }
+
+  function persistLayout(nextWidgets: WidgetConfig[]) {
+    setWidgets(nextWidgets);
+    if (user) {
+      saveWidgetLayoutInDb(user.id, nextWidgets).catch((err) => {
+        setDbError(formatErrorMessage(err, 'Failed to save layout.'));
+      });
+    }
+  }
+
+  function handleMoveWidget(id: WidgetId, direction: -1 | 1) {
+    const target = widgets.find((w) => w.id === id);
+    if (!target) return;
+
+    const sameZone = widgets.filter((w) => w.zone === target.zone && w.visible);
+    const posInZone = sameZone.findIndex((w) => w.id === id);
+    const swapTarget = sameZone[posInZone + direction];
+    if (!swapTarget) return;
+
+    const idxA = widgets.findIndex((w) => w.id === id);
+    const idxB = widgets.findIndex((w) => w.id === swapTarget.id);
+    const copy = [...widgets];
+    [copy[idxA], copy[idxB]] = [copy[idxB], copy[idxA]];
+    persistLayout(copy);
+  }
+
+  function handleToggleZone(id: WidgetId) {
+    const next = widgets.map((w) =>
+      w.id === id
+        ? { ...w, zone: w.zone === 'sidebar' ? 'bottom' : 'sidebar' }
+        : w
+    ) as WidgetConfig[];
+    persistLayout(next);
+  }
+
+  function handleToggleVisibility(id: WidgetId) {
+    const next = widgets.map((w) =>
+      w.id === id ? { ...w, visible: !w.visible } : w
+    );
+    persistLayout(next);
   }
 
   function handleSendMessage(userText: string, reply: ChatMessage) {
@@ -54,38 +243,16 @@ export default function NexusHomePage() {
     setMessages((prev) => [...prev, userMsg, reply]);
   }
 
-  function handleMoveWidget(id: WidgetId, direction: -1 | 1) {
-    setWidgets((prev) => {
-      const target = prev.find((w) => w.id === id);
-      if (!target) return prev;
-
-      const sameZone = prev.filter((w) => w.zone === target.zone && w.visible);
-      const posInZone = sameZone.findIndex((w) => w.id === id);
-      const swapTarget = sameZone[posInZone + direction];
-      if (!swapTarget) return prev;
-
-      const idxA = prev.findIndex((w) => w.id === id);
-      const idxB = prev.findIndex((w) => w.id === swapTarget.id);
-      const copy = [...prev];
-      [copy[idxA], copy[idxB]] = [copy[idxB], copy[idxA]];
-      return copy;
-    });
-  }
-
-  function handleToggleZone(id: WidgetId) {
-    setWidgets((prev) =>
-      prev.map((w) =>
-        w.id === id
-          ? { ...w, zone: w.zone === 'sidebar' ? 'bottom' : 'sidebar' }
-          : w
-      )
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-400 text-sm">
+        Checking NEXUS session...
+      </div>
     );
   }
 
-  function handleToggleVisibility(id: WidgetId) {
-    setWidgets((prev) =>
-      prev.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w))
-    );
+  if (!user) {
+    return <AuthGate />;
   }
 
   const hiddenWidgets = widgets.filter((w) => !w.visible);
@@ -97,6 +264,8 @@ export default function NexusHomePage() {
         onSelectSection={setActiveSection}
         aiOpen={aiOpen}
         onToggleAi={() => setAiOpen((prev) => !prev)}
+        userEmail={user.email}
+        onSignOut={handleSignOut}
       />
 
       <main className="flex-1 p-4 sm:p-6 max-w-[1800px] w-full mx-auto pb-24">
@@ -104,10 +273,15 @@ export default function NexusHomePage() {
           <div className="text-xs text-slate-400">
             {editMode ? (
               <span className="text-indigo-300 font-medium">
-                Edit Layout Mode — use arrows on any tile to reorder or move between sidebar and bottom row.
+                Edit Layout Mode — layout changes automatically save to your Supabase profile.
               </span>
+            ) : dataLoading ? (
+              <span>Syncing schedule from Supabase...</span>
             ) : (
-              <span>Welcome back to NEXUS</span>
+              <span>
+                Connected as{' '}
+                <strong className="text-slate-200">{user.email}</strong>
+              </span>
             )}
           </div>
 
@@ -115,7 +289,7 @@ export default function NexusHomePage() {
             {editMode && (
               <button
                 type="button"
-                onClick={() => setWidgets(DEFAULT_WIDGETS)}
+                onClick={() => persistLayout(DEFAULT_WIDGETS)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -146,6 +320,31 @@ export default function NexusHomePage() {
           </div>
         </div>
 
+        {dbError && (
+          <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 p-3 text-xs text-rose-200">
+            Database notice: {dbError}
+          </div>
+        )}
+
+        {!dataLoading && events.length === 0 && tasks.length === 0 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-950/30 p-4 text-xs">
+            <div className="flex items-center gap-2.5 text-slate-200">
+              <Database className="h-4 w-4 text-indigo-400 shrink-0" />
+              <span>
+                Your private NEXUS database is empty. Load starter sample events &amp; tasks to test live PostgreSQL persistence?
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedSampleData}
+              className="rounded-lg bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {seeding ? 'Loading...' : 'Load Sample Schedule'}
+            </button>
+          </div>
+        )}
+
         {editMode && hiddenWidgets.length > 0 && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/50 p-3 text-xs">
             <span className="text-slate-400">Hidden tiles:</span>
@@ -165,16 +364,16 @@ export default function NexusHomePage() {
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <div className="xl:col-span-9 space-y-5">
             <CalendarPreview
-              events={MOCK_EVENTS}
+              events={events}
               activeSectionTitle={SECTION_TITLES[activeSection]}
-              initialDateISO={initialDateISO}
+              initialDateISO={todayISO}
             />
 
             <SideOverviewPanel
               widgets={widgets}
               zone="bottom"
               editMode={editMode}
-              events={MOCK_EVENTS}
+              events={events}
               tasks={tasks}
               onToggleTask={handleToggleTask}
               onMoveWidget={handleMoveWidget}
@@ -183,12 +382,33 @@ export default function NexusHomePage() {
             />
           </div>
 
-          <div className="xl:col-span-3">
+          <div className="xl:col-span-3 space-y-4">
+            <form
+              onSubmit={handleAddQuickTask}
+              className="flex gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3"
+            >
+              <input
+                type="text"
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="Add task to Supabase..."
+                className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={addingTask || !newTaskTitle.trim()}
+                aria-label="Add task"
+                className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </form>
+
             <SideOverviewPanel
               widgets={widgets}
               zone="sidebar"
               editMode={editMode}
-              events={MOCK_EVENTS}
+              events={events}
               tasks={tasks}
               onToggleTask={handleToggleTask}
               onMoveWidget={handleMoveWidget}
@@ -203,7 +423,7 @@ export default function NexusHomePage() {
         isOpen={aiOpen}
         onToggleOpen={() => setAiOpen((prev) => !prev)}
         messages={messages}
-        events={MOCK_EVENTS}
+        events={events}
         onSendMessage={handleSendMessage}
       />
     </div>
