@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Lock,
   MapPin,
+  Plus,
   Repeat,
 } from 'lucide-react';
 import { EventCategory, NexusEvent } from '@/types/nexus';
@@ -15,6 +16,8 @@ interface CalendarPreviewProps {
   events: NexusEvent[];
   activeSectionTitle: string;
   initialDateISO: string;
+  onAddEventClick: (dateISO: string) => void;
+  onEditEventClick: (event: NexusEvent) => void;
 }
 
 type ViewMode = 'Day' | '7-Day' | '3-Week' | 'Month';
@@ -95,6 +98,8 @@ export function CalendarPreview({
   events,
   activeSectionTitle,
   initialDateISO,
+  onAddEventClick,
+  onEditEventClick,
 }: CalendarPreviewProps) {
   const [viewMode, setViewMode] = useState<ViewMode>('3-Week');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -197,7 +202,16 @@ export function CalendarPreview({
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+          <button
+            type="button"
+            onClick={() => onAddEventClick(anchorISO)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Event
+          </button>
+
           <div className="flex items-center rounded-lg bg-slate-950 p-1 border border-slate-800">
             <button
               type="button"
@@ -283,7 +297,7 @@ export function CalendarPreview({
               })}
             </h2>
             <span className="text-xs text-slate-400">
-              {dayEvents.length} {dayEvents.length === 1 ? 'item' : 'items'}
+              {dayEvents.length} {dayEvents.length === 1 ? 'item' : 'items'} · click any item to edit
             </span>
           </div>
 
@@ -291,9 +305,11 @@ export function CalendarPreview({
             {dayEvents.map((evt) => {
               const style = CATEGORY_STYLES[evt.category];
               return (
-                <div
+                <button
                   key={evt.id}
-                  className={`flex items-center justify-between gap-4 rounded-lg border border-slate-800/90 bg-slate-950/85 px-4 py-3 hover:border-slate-700 transition-colors ${style.borderLeft}`}
+                  type="button"
+                  onClick={() => onEditEventClick(evt)}
+                  className={`w-full text-left flex items-center justify-between gap-4 rounded-lg border border-slate-800/90 bg-slate-950/85 px-4 py-3 hover:border-indigo-500/50 transition-colors ${style.borderLeft}`}
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -317,7 +333,17 @@ export function CalendarPreview({
                           · <MapPin className="h-3 w-3" /> {evt.location}
                         </span>
                       )}
+                      {evt.travelBufferMinutes && evt.travelBufferMinutes > 0 && (
+                        <span className="normal-case tracking-normal text-amber-400/90">
+                          · +{evt.travelBufferMinutes}m buffer
+                        </span>
+                      )}
                     </div>
+                    {evt.description && (
+                      <p className="mt-1 text-xs text-slate-400 line-clamp-2">
+                        {evt.description}
+                      </p>
+                    )}
                   </div>
 
                   <div className="text-right shrink-0">
@@ -325,13 +351,21 @@ export function CalendarPreview({
                       {evt.timeRange}
                     </span>
                   </div>
-                </div>
+                </button>
               );
             })}
 
             {dayEvents.length === 0 && (
               <div className="rounded-lg border border-dashed border-slate-800 p-8 text-center text-sm text-slate-400">
-                No commitments scheduled for this day. Use the arrows above to browse other days.
+                No commitments scheduled for this day. Click{' '}
+                <button
+                  type="button"
+                  onClick={() => onAddEventClick(anchorISO)}
+                  className="text-indigo-400 underline hover:text-indigo-300"
+                >
+                  + New Event
+                </button>{' '}
+                to add one.
               </div>
             )}
           </div>
@@ -405,15 +439,22 @@ export function CalendarPreview({
                         : String(dateObj.getDate());
 
                     return (
-                      <button
+                      <div
                         key={iso}
-                        type="button"
                         onClick={() => {
                           setAnchorDate(dateObj);
                           setViewMode('Day');
                         }}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            setAnchorDate(dateObj);
+                            setViewMode('Day');
+                          }
+                        }}
                         title="Click to open Day view"
-                        className={`flex flex-col items-stretch text-left rounded-lg border p-2 transition-colors ${minHeightClass} ${
+                        className={`cursor-pointer flex flex-col items-stretch text-left rounded-lg border p-2 transition-colors ${minHeightClass} ${
                           isToday
                             ? 'border-sky-500/60 bg-slate-950/90'
                             : 'border-slate-800/90 bg-slate-950/65 hover:border-slate-700'
@@ -442,7 +483,12 @@ export function CalendarPreview({
                             return (
                               <div
                                 key={evt.id}
-                                className={`truncate rounded px-1.5 py-1 text-[11px] leading-tight ${style.pillBg}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditEventClick(evt);
+                                }}
+                                title="Click to edit event"
+                                className={`truncate rounded px-1.5 py-1 text-[11px] leading-tight hover:brightness-125 ${style.pillBg}`}
                               >
                                 <span className="font-semibold opacity-90 mr-1">
                                   {startTime}
@@ -457,7 +503,7 @@ export function CalendarPreview({
                             </div>
                           )}
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

@@ -9,10 +9,13 @@ export type EventCategory =
 export interface NexusEvent {
   id: string;
   title: string;
+  description?: string;
   category: EventCategory;
   dateISO: string; // YYYY-MM-DD format
   dateLabel: string;
   timeRange: string;
+  startAt: string; // ISO timestamp (e.g. 2026-12-15T09:00:00.000Z)
+  endAt: string;   // ISO timestamp
   location?: string;
   travelBufferMinutes?: number;
   isFixed: boolean;

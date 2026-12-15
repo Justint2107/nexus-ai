@@ -13,6 +13,7 @@ import {
 import { AiCompanionPanel } from '@/components/AiCompanionPanel';
 import { AuthGate } from '@/components/AuthGate';
 import { CalendarPreview } from '@/components/CalendarPreview';
+import { EventEditorModal } from '@/components/EventEditorModal';
 import { NexusSidebar } from '@/components/NexusSidebar';
 import {
   SideOverviewPanel,
@@ -21,11 +22,15 @@ import {
 } from '@/components/SideOverviewPanel';
 import { INITIAL_MESSAGES } from '@/data/mockNexusData';
 import {
+  createEventInDb,
   createQuickTaskInDb,
+  deleteEventInDb,
+  EventUpsertInput,
   fetchUserDashboardData,
   saveWidgetLayoutInDb,
   seedStarterDataForUser,
   toggleTaskCompletionInDb,
+  updateEventInDb,
 } from '@/lib/nexusDb';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -64,6 +69,12 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function sortEventsByStart(list: NexusEvent[]): NexusEvent[] {
+  return [...list].sort(
+    (a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime()
+  );
+}
+
 export default function NexusHomePage() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -83,12 +94,20 @@ export default function NexusHomePage() {
   const [addingTask, setAddingTask] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
+  // Phase 4: Event modal state
+  const [eventModalOpen, setEventModalOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<NexusEvent | null>(null);
+  const [modalDefaultDateISO, setModalDefaultDateISO] =
+    useState<string>('2026-12-15');
+
   useEffect(() => {
     const now = new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, '0');
     const d = String(now.getDate()).padStart(2, '0');
-    setTodayISO(`${y}-${m}-${d}`);
+    const formatted = `${y}-${m}-${d}`;
+    setTodayISO(formatted);
+    setModalDefaultDateISO(formatted);
   }, []);
 
   const loadDashboard = useCallback(async (userId: string) => {
@@ -96,7 +115,7 @@ export default function NexusHomePage() {
     setDbError(null);
     try {
       const result = await fetchUserDashboardData(userId);
-      setEvents(result.events);
+      setEvents(sortEventsByStart(result.events));
       setTasks(result.tasks);
       if (result.widgetLayout) {
         setWidgets(result.widgetLayout);
@@ -153,6 +172,41 @@ export default function NexusHomePage() {
     } finally {
       setSeeding(false);
     }
+  }
+
+  function handleOpenNewEventModal(dateISO: string) {
+    setEditingEvent(null);
+    setModalDefaultDateISO(dateISO);
+    setEventModalOpen(true);
+  }
+
+  function handleOpenEditEventModal(event: NexusEvent) {
+    setEditingEvent(event);
+    setModalDefaultDateISO(event.dateISO);
+    setEventModalOpen(true);
+  }
+
+  async function handleSaveEvent(input: EventUpsertInput, eventId?: string) {
+    if (!user) return;
+    setDbError(null);
+
+    if (eventId) {
+      const updated = await updateEventInDb(eventId, input);
+      setEvents((prev) =>
+        sortEventsByStart(
+          prev.map((evt) => (evt.id === eventId ? updated : evt))
+        )
+      );
+    } else {
+      const created = await createEventInDb(user.id, input);
+      setEvents((prev) => sortEventsByStart([...prev, created]));
+    }
+  }
+
+  async function handleDeleteEvent(eventId: string) {
+    setDbError(null);
+    await deleteEventInDb(eventId);
+    setEvents((prev) => prev.filter((evt) => evt.id !== eventId));
   }
 
   async function handleToggleTask(taskId: string) {
@@ -367,6 +421,8 @@ export default function NexusHomePage() {
               events={events}
               activeSectionTitle={SECTION_TITLES[activeSection]}
               initialDateISO={todayISO}
+              onAddEventClick={handleOpenNewEventModal}
+              onEditEventClick={handleOpenEditEventModal}
             />
 
             <SideOverviewPanel
@@ -418,6 +474,17 @@ export default function NexusHomePage() {
           </div>
         </div>
       </main>
+
+      <EventEditorModal
+        key={editingEvent?.id ?? `new-${modalDefaultDateISO}-${eventModalOpen}`}
+        isOpen={eventModalOpen}
+        onClose={() => setEventModalOpen(false)}
+        existingEvents={events}
+        editingEvent={editingEvent}
+        defaultDateISO={modalDefaultDateISO}
+        onSave={handleSaveEvent}
+        onDelete={handleDeleteEvent}
+      />
 
       <AiCompanionPanel
         isOpen={aiOpen}

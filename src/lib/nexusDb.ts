@@ -9,6 +9,7 @@ interface DbEventRow {
   id: string;
   user_id: string;
   title: string;
+  description: string | null;
   category: EventCategory;
   start_at: string;
   end_at: string;
@@ -27,6 +28,20 @@ interface DbTaskRow {
   estimated_minutes: number;
   priority: 'high' | 'medium' | 'low';
   completed: boolean;
+}
+
+export interface EventUpsertInput {
+  title: string;
+  description?: string;
+  category: EventCategory;
+  dateISO: string;
+  startTime: string;
+  endTime: string;
+  location?: string;
+  travelBufferMinutes: number;
+  isFixed: boolean;
+  priority: 'high' | 'medium' | 'low';
+  sourceLabel?: string;
 }
 
 function formatLocalISODate(date: Date): string {
@@ -61,10 +76,13 @@ function mapRowToNexusEvent(row: DbEventRow): NexusEvent {
   return {
     id: row.id,
     title: row.title,
+    description: row.description ?? undefined,
     category: row.category,
     dateISO: formatLocalISODate(start),
     dateLabel: buildDateLabel(start),
     timeRange: `${formatTimeHHMM(start)} – ${formatTimeHHMM(end)}`,
+    startAt: row.start_at,
+    endAt: row.end_at,
     location: row.location ?? undefined,
     travelBufferMinutes:
       row.travel_buffer_minutes > 0 ? row.travel_buffer_minutes : undefined,
@@ -83,6 +101,26 @@ function mapRowToNexusTask(row: DbTaskRow): NexusTask {
     priority: row.priority,
     completed: row.completed,
   };
+}
+
+function buildTimestampsFromInput(
+  dateISO: string,
+  startTime: string,
+  endTime: string
+): { startAt: Date; endAt: Date } {
+  const startAt = new Date(`${dateISO}T${startTime}:00`);
+  const endAt = new Date(`${dateISO}T${endTime}:00`);
+
+  // Support overnight shifts (e.g. 22:00 -> 06:00 next day)
+  if (endAt <= startAt && startTime !== endTime) {
+    endAt.setDate(endAt.getDate() + 1);
+  }
+
+  if (endAt <= startAt) {
+    throw new Error('End time must be different from start time.');
+  }
+
+  return { startAt, endAt };
 }
 
 export async function fetchUserDashboardData(userId: string): Promise<{
@@ -126,6 +164,79 @@ export async function fetchUserDashboardData(userId: string): Promise<{
   return { events, tasks, widgetLayout };
 }
 
+export async function createEventInDb(
+  userId: string,
+  input: EventUpsertInput
+): Promise<NexusEvent> {
+  const supabase = createSupabaseBrowserClient();
+  const { startAt, endAt } = buildTimestampsFromInput(
+    input.dateISO,
+    input.startTime,
+    input.endTime
+  );
+
+  const { data, error } = await supabase
+    .from('events')
+    .insert({
+      user_id: userId,
+      title: input.title.trim(),
+      description: input.description?.trim() || null,
+      category: input.category,
+      start_at: startAt.toISOString(),
+      end_at: endAt.toISOString(),
+      location: input.location?.trim() || null,
+      travel_buffer_minutes: Math.max(0, input.travelBufferMinutes || 0),
+      is_fixed: input.isFixed,
+      priority: input.priority,
+      source_label: input.sourceLabel?.trim() || 'Manual',
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return mapRowToNexusEvent(data as DbEventRow);
+}
+
+export async function updateEventInDb(
+  eventId: string,
+  input: EventUpsertInput
+): Promise<NexusEvent> {
+  const supabase = createSupabaseBrowserClient();
+  const { startAt, endAt } = buildTimestampsFromInput(
+    input.dateISO,
+    input.startTime,
+    input.endTime
+  );
+
+  const { data, error } = await supabase
+    .from('events')
+    .update({
+      title: input.title.trim(),
+      description: input.description?.trim() || null,
+      category: input.category,
+      start_at: startAt.toISOString(),
+      end_at: endAt.toISOString(),
+      location: input.location?.trim() || null,
+      travel_buffer_minutes: Math.max(0, input.travelBufferMinutes || 0),
+      is_fixed: input.isFixed,
+      priority: input.priority,
+      source_label: input.sourceLabel?.trim() || 'Manual',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', eventId)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return mapRowToNexusEvent(data as DbEventRow);
+}
+
+export async function deleteEventInDb(eventId: string): Promise<void> {
+  const supabase = createSupabaseBrowserClient();
+  const { error } = await supabase.from('events').delete().eq('id', eventId);
+  if (error) throw error;
+}
+
 export async function seedStarterDataForUser(userId: string): Promise<void> {
   const supabase = createSupabaseBrowserClient();
 
@@ -137,6 +248,7 @@ export async function seedStarterDataForUser(userId: string): Promise<void> {
     return {
       user_id: userId,
       title: evt.title,
+      description: null,
       category: evt.category,
       start_at: startAt.toISOString(),
       end_at: endAt.toISOString(),
