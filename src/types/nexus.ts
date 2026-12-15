@@ -14,22 +14,33 @@ export interface NexusEvent {
   dateISO: string; // YYYY-MM-DD format
   dateLabel: string;
   timeRange: string;
-  startAt: string; // ISO timestamp (e.g. 2026-12-15T09:00:00.000Z)
+  startAt: string; // ISO timestamp
   endAt: string;   // ISO timestamp
   location?: string;
   travelBufferMinutes?: number;
   isFixed: boolean;
   priority: 'high' | 'medium' | 'low';
   sourceLabel: string;
+  taskId?: string;
+}
+
+export interface NexusSubtask {
+  id: string;
+  title: string;
+  completed: boolean;
 }
 
 export interface NexusTask {
   id: string;
   title: string;
+  description?: string;
+  category: EventCategory;
+  dueAt?: string; // ISO timestamp
   dueLabel: string;
   estimatedMinutes: number;
   priority: 'high' | 'medium' | 'low';
   completed: boolean;
+  subtasks: NexusSubtask[];
 }
 
 export interface ChatMessage {

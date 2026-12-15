@@ -3,7 +3,12 @@
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { WidgetConfig } from '@/components/SideOverviewPanel';
 import { MOCK_EVENTS, MOCK_TASKS } from '@/data/mockNexusData';
-import { EventCategory, NexusEvent, NexusTask } from '@/types/nexus';
+import {
+  EventCategory,
+  NexusEvent,
+  NexusSubtask,
+  NexusTask,
+} from '@/types/nexus';
 
 interface DbEventRow {
   id: string;
@@ -18,16 +23,21 @@ interface DbEventRow {
   is_fixed: boolean;
   priority: 'high' | 'medium' | 'low';
   source_label: string;
+  task_id: string | null;
 }
 
 interface DbTaskRow {
   id: string;
   user_id: string;
   title: string;
+  description: string | null;
+  category: EventCategory | null;
+  due_at: string | null;
   due_label: string;
   estimated_minutes: number;
   priority: 'high' | 'medium' | 'low';
   completed: boolean;
+  subtasks: NexusSubtask[] | null;
 }
 
 export interface EventUpsertInput {
@@ -42,6 +52,18 @@ export interface EventUpsertInput {
   isFixed: boolean;
   priority: 'high' | 'medium' | 'low';
   sourceLabel?: string;
+  taskId?: string;
+}
+
+export interface TaskUpsertInput {
+  title: string;
+  description?: string;
+  category: EventCategory;
+  dueAt?: string; // ISO string or empty
+  estimatedMinutes: number;
+  priority: 'high' | 'medium' | 'low';
+  completed?: boolean;
+  subtasks?: NexusSubtask[];
 }
 
 function formatLocalISODate(date: Date): string {
@@ -69,6 +91,24 @@ function buildDateLabel(startDate: Date): string {
   });
 }
 
+function buildTaskDueLabel(dueAtIso: string | null, fallback: string): string {
+  if (!dueAtIso) return fallback || 'No deadline';
+  const dueDate = new Date(dueAtIso);
+  if (Number.isNaN(dueDate.getTime())) return fallback || 'Upcoming';
+
+  const todayStr = formatLocalISODate(new Date());
+  const dueStr = formatLocalISODate(dueDate);
+  const timePart = formatTimeHHMM(dueDate);
+
+  if (dueStr === todayStr) return `Today, ${timePart}`;
+
+  const datePart = dueDate.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+  });
+  return `${datePart}, ${timePart}`;
+}
+
 function mapRowToNexusEvent(row: DbEventRow): NexusEvent {
   const start = new Date(row.start_at);
   const end = new Date(row.end_at);
@@ -89,6 +129,7 @@ function mapRowToNexusEvent(row: DbEventRow): NexusEvent {
     isFixed: row.is_fixed,
     priority: row.priority,
     sourceLabel: row.source_label,
+    taskId: row.task_id ?? undefined,
   };
 }
 
@@ -96,10 +137,14 @@ function mapRowToNexusTask(row: DbTaskRow): NexusTask {
   return {
     id: row.id,
     title: row.title,
-    dueLabel: row.due_label,
+    description: row.description ?? undefined,
+    category: row.category ?? 'personal',
+    dueAt: row.due_at ?? undefined,
+    dueLabel: buildTaskDueLabel(row.due_at, row.due_label),
     estimatedMinutes: row.estimated_minutes,
     priority: row.priority,
     completed: row.completed,
+    subtasks: Array.isArray(row.subtasks) ? row.subtasks : [],
   };
 }
 
@@ -111,7 +156,6 @@ function buildTimestampsFromInput(
   const startAt = new Date(`${dateISO}T${startTime}:00`);
   const endAt = new Date(`${dateISO}T${endTime}:00`);
 
-  // Support overnight shifts (e.g. 22:00 -> 06:00 next day)
   if (endAt <= startAt && startTime !== endTime) {
     endAt.setDate(endAt.getDate() + 1);
   }
@@ -189,6 +233,7 @@ export async function createEventInDb(
       is_fixed: input.isFixed,
       priority: input.priority,
       source_label: input.sourceLabel?.trim() || 'Manual',
+      task_id: input.taskId ?? null,
     })
     .select('*')
     .single();
@@ -221,6 +266,7 @@ export async function updateEventInDb(
       is_fixed: input.isFixed,
       priority: input.priority,
       source_label: input.sourceLabel?.trim() || 'Manual',
+      task_id: input.taskId ?? null,
       updated_at: new Date().toISOString(),
     })
     .eq('id', eventId)
@@ -237,45 +283,69 @@ export async function deleteEventInDb(eventId: string): Promise<void> {
   if (error) throw error;
 }
 
-export async function seedStarterDataForUser(userId: string): Promise<void> {
+export async function createTaskInDb(
+  userId: string,
+  input: TaskUpsertInput
+): Promise<NexusTask> {
   const supabase = createSupabaseBrowserClient();
+  const dueAtIso = input.dueAt ? new Date(input.dueAt).toISOString() : null;
+  const dueLabel = buildTaskDueLabel(dueAtIso, 'No deadline');
 
-  const eventRows = MOCK_EVENTS.map((evt) => {
-    const [startStr, endStr] = evt.timeRange.split(' – ');
-    const startAt = new Date(`${evt.dateISO}T${startStr || '09:00'}:00`);
-    const endAt = new Date(`${evt.dateISO}T${endStr || '10:00'}:00`);
-
-    return {
+  const { data, error } = await supabase
+    .from('tasks')
+    .insert({
       user_id: userId,
-      title: evt.title,
-      description: null,
-      category: evt.category,
-      start_at: startAt.toISOString(),
-      end_at: endAt.toISOString(),
-      location: evt.location ?? null,
-      travel_buffer_minutes: evt.travelBufferMinutes ?? 0,
-      is_fixed: evt.isFixed,
-      priority: evt.priority,
-      source_label: evt.sourceLabel,
-    };
-  });
+      title: input.title.trim(),
+      description: input.description?.trim() || null,
+      category: input.category || 'personal',
+      due_at: dueAtIso,
+      due_label: dueLabel,
+      estimated_minutes: Math.max(5, input.estimatedMinutes || 30),
+      priority: input.priority || 'medium',
+      completed: input.completed ?? false,
+      subtasks: input.subtasks ?? [],
+    })
+    .select('*')
+    .single();
 
-  const taskRows = MOCK_TASKS.map((t) => ({
-    user_id: userId,
-    title: t.title,
-    due_label: t.dueLabel,
-    estimated_minutes: t.estimatedMinutes,
-    priority: t.priority,
-    completed: t.completed,
-  }));
+  if (error) throw error;
+  return mapRowToNexusTask(data as DbTaskRow);
+}
 
-  const [evtInsert, taskInsert] = await Promise.all([
-    supabase.from('events').insert(eventRows),
-    supabase.from('tasks').insert(taskRows),
-  ]);
+export async function updateTaskInDb(
+  taskId: string,
+  input: TaskUpsertInput
+): Promise<NexusTask> {
+  const supabase = createSupabaseBrowserClient();
+  const dueAtIso = input.dueAt ? new Date(input.dueAt).toISOString() : null;
+  const dueLabel = buildTaskDueLabel(dueAtIso, 'No deadline');
 
-  if (evtInsert.error) throw evtInsert.error;
-  if (taskInsert.error) throw taskInsert.error;
+  const { data, error } = await supabase
+    .from('tasks')
+    .update({
+      title: input.title.trim(),
+      description: input.description?.trim() || null,
+      category: input.category || 'personal',
+      due_at: dueAtIso,
+      due_label: dueLabel,
+      estimated_minutes: Math.max(5, input.estimatedMinutes || 30),
+      priority: input.priority || 'medium',
+      completed: input.completed ?? false,
+      subtasks: input.subtasks ?? [],
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', taskId)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return mapRowToNexusTask(data as DbTaskRow);
+}
+
+export async function deleteTaskInDb(taskId: string): Promise<void> {
+  const supabase = createSupabaseBrowserClient();
+  const { error } = await supabase.from('tasks').delete().eq('id', taskId);
+  if (error) throw error;
 }
 
 export async function toggleTaskCompletionInDb(
@@ -303,16 +373,66 @@ export async function createQuickTaskInDb(
     .insert({
       user_id: userId,
       title,
-      due_label: dueLabel || 'Upcoming',
+      description: null,
+      category: 'personal',
+      due_at: null,
+      due_label: dueLabel || 'No deadline',
       estimated_minutes: estimatedMinutes || 30,
       priority: 'medium',
       completed: false,
+      subtasks: [],
     })
     .select('*')
     .single();
 
   if (error) throw error;
   return mapRowToNexusTask(data as DbTaskRow);
+}
+
+export async function seedStarterDataForUser(userId: string): Promise<void> {
+  const supabase = createSupabaseBrowserClient();
+
+  const eventRows = MOCK_EVENTS.map((evt) => {
+    const [startStr, endStr] = evt.timeRange.split(' – ');
+    const startAt = new Date(`${evt.dateISO}T${startStr || '09:00'}:00`);
+    const endAt = new Date(`${evt.dateISO}T${endStr || '10:00'}:00`);
+
+    return {
+      user_id: userId,
+      title: evt.title,
+      description: null,
+      category: evt.category,
+      start_at: startAt.toISOString(),
+      end_at: endAt.toISOString(),
+      location: evt.location ?? null,
+      travel_buffer_minutes: evt.travelBufferMinutes ?? 0,
+      is_fixed: evt.isFixed,
+      priority: evt.priority,
+      source_label: evt.sourceLabel,
+      task_id: null,
+    };
+  });
+
+  const taskRows = MOCK_TASKS.map((t) => ({
+    user_id: userId,
+    title: t.title,
+    description: null,
+    category: 'study',
+    due_at: null,
+    due_label: t.dueLabel,
+    estimated_minutes: t.estimatedMinutes,
+    priority: t.priority,
+    completed: t.completed,
+    subtasks: [],
+  }));
+
+  const [evtInsert, taskInsert] = await Promise.all([
+    supabase.from('events').insert(eventRows),
+    supabase.from('tasks').insert(taskRows),
+  ]);
+
+  if (evtInsert.error) throw evtInsert.error;
+  if (taskInsert.error) throw taskInsert.error;
 }
 
 export async function saveWidgetLayoutInDb(

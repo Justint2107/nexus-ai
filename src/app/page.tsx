@@ -20,17 +20,23 @@ import {
   WidgetConfig,
   WidgetId,
 } from '@/components/SideOverviewPanel';
+import { TaskEditorModal } from '@/components/TaskEditorModal';
+import { TasksWorkspace } from '@/components/TasksWorkspace';
 import { INITIAL_MESSAGES } from '@/data/mockNexusData';
 import {
   createEventInDb,
   createQuickTaskInDb,
+  createTaskInDb,
   deleteEventInDb,
+  deleteTaskInDb,
   EventUpsertInput,
   fetchUserDashboardData,
   saveWidgetLayoutInDb,
   seedStarterDataForUser,
+  TaskUpsertInput,
   toggleTaskCompletionInDb,
   updateEventInDb,
+  updateTaskInDb,
 } from '@/lib/nexusDb';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -97,8 +103,13 @@ export default function NexusHomePage() {
   // Phase 4: Event modal state
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<NexusEvent | null>(null);
+  const [linkingTask, setLinkingTask] = useState<NexusTask | null>(null);
   const [modalDefaultDateISO, setModalDefaultDateISO] =
     useState<string>('2026-12-15');
+
+  // Phase 5: Task modal state
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<NexusTask | null>(null);
 
   useEffect(() => {
     const now = new Date();
@@ -174,15 +185,25 @@ export default function NexusHomePage() {
     }
   }
 
+  // Event handlers
   function handleOpenNewEventModal(dateISO: string) {
     setEditingEvent(null);
+    setLinkingTask(null);
     setModalDefaultDateISO(dateISO);
     setEventModalOpen(true);
   }
 
   function handleOpenEditEventModal(event: NexusEvent) {
     setEditingEvent(event);
+    setLinkingTask(null);
     setModalDefaultDateISO(event.dateISO);
+    setEventModalOpen(true);
+  }
+
+  function handleScheduleTaskSession(task: NexusTask) {
+    setEditingEvent(null);
+    setLinkingTask(task);
+    setModalDefaultDateISO(todayISO);
     setEventModalOpen(true);
   }
 
@@ -207,6 +228,36 @@ export default function NexusHomePage() {
     setDbError(null);
     await deleteEventInDb(eventId);
     setEvents((prev) => prev.filter((evt) => evt.id !== eventId));
+  }
+
+  // Task handlers
+  function handleOpenNewTaskModal() {
+    setEditingTask(null);
+    setTaskModalOpen(true);
+  }
+
+  function handleOpenEditTaskModal(task: NexusTask) {
+    setEditingTask(task);
+    setTaskModalOpen(true);
+  }
+
+  async function handleSaveTask(input: TaskUpsertInput, taskId?: string) {
+    if (!user) return;
+    setDbError(null);
+
+    if (taskId) {
+      const updated = await updateTaskInDb(taskId, input);
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+    } else {
+      const created = await createTaskInDb(user.id, input);
+      setTasks((prev) => [...prev, created]);
+    }
+  }
+
+  async function handleDeleteTask(taskId: string) {
+    setDbError(null);
+    await deleteTaskInDb(taskId);
+    setTasks((prev) => prev.filter((t) => t.id !== taskId));
   }
 
   async function handleToggleTask(taskId: string) {
@@ -235,7 +286,7 @@ export default function NexusHomePage() {
       const created = await createQuickTaskInDb(
         user.id,
         newTaskTitle.trim(),
-        'Upcoming',
+        'No deadline',
         45
       );
       setTasks((prev) => [...prev, created]);
@@ -340,6 +391,15 @@ export default function NexusHomePage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenNewTaskModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-500/50 hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5 text-indigo-400" />
+              New Task
+            </button>
+
             {editMode && (
               <button
                 type="button"
@@ -417,13 +477,24 @@ export default function NexusHomePage() {
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <div className="xl:col-span-9 space-y-5">
-            <CalendarPreview
-              events={events}
-              activeSectionTitle={SECTION_TITLES[activeSection]}
-              initialDateISO={todayISO}
-              onAddEventClick={handleOpenNewEventModal}
-              onEditEventClick={handleOpenEditEventModal}
-            />
+            {activeSection === 'tasks' ? (
+              <TasksWorkspace
+                tasks={tasks}
+                events={events}
+                onNewTaskClick={handleOpenNewTaskModal}
+                onEditTaskClick={handleOpenEditTaskModal}
+                onToggleTask={handleToggleTask}
+                onScheduleTaskSession={handleScheduleTaskSession}
+              />
+            ) : (
+              <CalendarPreview
+                events={events}
+                activeSectionTitle={SECTION_TITLES[activeSection]}
+                initialDateISO={todayISO}
+                onAddEventClick={handleOpenNewEventModal}
+                onEditEventClick={handleOpenEditEventModal}
+              />
+            )}
 
             <SideOverviewPanel
               widgets={widgets}
@@ -447,7 +518,7 @@ export default function NexusHomePage() {
                 type="text"
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
-                placeholder="Add task to Supabase..."
+                placeholder="Quick add task..."
                 className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
               />
               <button
@@ -476,14 +547,29 @@ export default function NexusHomePage() {
       </main>
 
       <EventEditorModal
-        key={editingEvent?.id ?? `new-${modalDefaultDateISO}-${eventModalOpen}`}
+        key={
+          editingEvent?.id ??
+          (linkingTask
+            ? `task-${linkingTask.id}-${eventModalOpen}`
+            : `new-${modalDefaultDateISO}-${eventModalOpen}`)
+        }
         isOpen={eventModalOpen}
         onClose={() => setEventModalOpen(false)}
         existingEvents={events}
         editingEvent={editingEvent}
+        linkingTask={linkingTask}
         defaultDateISO={modalDefaultDateISO}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
+      />
+
+      <TaskEditorModal
+        key={editingTask?.id ?? `task-new-${taskModalOpen}`}
+        isOpen={taskModalOpen}
+        onClose={() => setTaskModalOpen(false)}
+        editingTask={editingTask}
+        onSave={handleSaveTask}
+        onDelete={handleDeleteTask}
       />
 
       <AiCompanionPanel

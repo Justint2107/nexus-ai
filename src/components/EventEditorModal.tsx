@@ -1,15 +1,16 @@
 'use client';
 
 import { FormEvent, useMemo, useState } from 'react';
-import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Link2, Trash2, X } from 'lucide-react';
 import { EventUpsertInput } from '@/lib/nexusDb';
-import { EventCategory, NexusEvent } from '@/types/nexus';
+import { EventCategory, NexusEvent, NexusTask } from '@/types/nexus';
 
 interface EventEditorModalProps {
   isOpen: boolean;
   onClose: () => void;
   existingEvents: NexusEvent[];
   editingEvent?: NexusEvent | null;
+  linkingTask?: NexusTask | null;
   defaultDateISO: string;
   onSave: (input: EventUpsertInput, eventId?: string) => Promise<void>;
   onDelete?: (eventId: string) => Promise<void>;
@@ -33,6 +34,14 @@ function extractHHMM(isoTimestamp?: string, fallback = '09:00'): string {
   return `${hh}:${mm}`;
 }
 
+function addMinutesToHHMM(startHHMM: string, durationMinutes: number): string {
+  const [h, m] = startHHMM.split(':').map(Number);
+  const total = ((h || 9) * 60 + (m || 0) + Math.max(15, durationMinutes)) % (24 * 60);
+  const endH = String(Math.floor(total / 60)).padStart(2, '0');
+  const endM = String(total % 60).padStart(2, '0');
+  return `${endH}:${endM}`;
+}
+
 function formatSupabaseError(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) return err.message;
   if (typeof err === 'object' && err !== null) {
@@ -53,25 +62,32 @@ export function EventEditorModal({
   onClose,
   existingEvents,
   editingEvent,
+  linkingTask,
   defaultDateISO,
   onSave,
   onDelete,
 }: EventEditorModalProps) {
-  const [title, setTitle] = useState(editingEvent?.title ?? '');
+  const defaultTaskEnd = linkingTask
+    ? addMinutesToHHMM('16:00', linkingTask.estimatedMinutes)
+    : '10:00';
+
+  const [title, setTitle] = useState(
+    editingEvent?.title ?? linkingTask?.title ?? ''
+  );
   const [description, setDescription] = useState(
-    editingEvent?.description ?? ''
+    editingEvent?.description ?? linkingTask?.description ?? ''
   );
   const [category, setCategory] = useState<EventCategory>(
-    editingEvent?.category ?? 'study'
+    editingEvent?.category ?? linkingTask?.category ?? 'study'
   );
   const [dateISO, setDateISO] = useState(
     editingEvent?.dateISO ?? defaultDateISO
   );
   const [startTime, setStartTime] = useState(() =>
-    extractHHMM(editingEvent?.startAt, '09:00')
+    extractHHMM(editingEvent?.startAt, linkingTask ? '16:00' : '09:00')
   );
   const [endTime, setEndTime] = useState(() =>
-    extractHHMM(editingEvent?.endAt, '10:00')
+    extractHHMM(editingEvent?.endAt, defaultTaskEnd)
   );
   const [location, setLocation] = useState(editingEvent?.location ?? '');
   const [travelBufferMinutes, setTravelBufferMinutes] = useState<number>(
@@ -81,11 +97,13 @@ export function EventEditorModal({
     editingEvent?.isFixed ?? false
   );
   const [priority, setPriority] = useState<'high' | 'medium' | 'low'>(
-    editingEvent?.priority ?? 'medium'
+    editingEvent?.priority ?? linkingTask?.priority ?? 'medium'
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const activeTaskId = editingEvent?.taskId ?? linkingTask?.id;
 
   const conflicts = useMemo(() => {
     if (!dateISO || !startTime || !endTime || startTime === endTime) return [];
@@ -96,7 +114,6 @@ export function EventEditorModal({
       return [];
     }
 
-    // Handle overnight shifts (e.g., 22:00 -> 06:00 next day)
     if (candidateEnd <= candidateStart) {
       candidateEnd.setDate(candidateEnd.getDate() + 1);
     }
@@ -158,7 +175,9 @@ export function EventEditorModal({
           travelBufferMinutes: Math.max(0, Number(travelBufferMinutes) || 0),
           isFixed,
           priority,
-          sourceLabel: editingEvent?.sourceLabel ?? 'Manual',
+          sourceLabel:
+            editingEvent?.sourceLabel ?? (linkingTask ? 'Task Session' : 'Manual'),
+          taskId: activeTaskId,
         },
         editingEvent?.id
       );
@@ -189,7 +208,11 @@ export function EventEditorModal({
       <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 shadow-2xl text-slate-100">
         <div className="flex items-center justify-between border-b border-slate-800 pb-3.5 mb-4">
           <h2 className="text-base font-semibold">
-            {editingEvent ? 'Edit Event' : 'New Schedule Event'}
+            {editingEvent
+              ? 'Edit Event'
+              : linkingTask
+              ? 'Schedule Task Session'
+              : 'New Schedule Event'}
           </h2>
           <button
             type="button"
@@ -200,6 +223,16 @@ export function EventEditorModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {activeTaskId && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-950/40 px-3 py-2 text-xs text-indigo-200">
+            <Link2 className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+            <span>
+              Linked to task:{' '}
+              <strong>{linkingTask?.title ?? title}</strong>
+            </span>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
